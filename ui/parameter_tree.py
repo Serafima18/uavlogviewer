@@ -1,7 +1,10 @@
 from PyQt5.QtWidgets import (QTreeWidget, QTreeWidgetItem, QHeaderView,
                              QCheckBox, QHBoxLayout, QWidget,
-                             QColorDialog, QPushButton)
-from PyQt5.QtCore import Qt, pyqtSignal
+                             QColorDialog, QPushButton, QAbstractItemView)
+from PyQt5.QtCore import Qt, pyqtSignal, QMimeData
+
+PARAM_MIME = 'application/x-uav-param'
+PARAM_ROLE = Qt.UserRole + 1
 from PyQt5.QtGui import QColor, QFont
 
 
@@ -29,6 +32,11 @@ class ParameterTreeWidget(QTreeWidget):
         # Не даём пользователю случайно менять ширину колонки цвета.
         header.setSectionsClickable(True)
         header.setSectionResizeMode(1, QHeaderView.Fixed)
+
+        # Параметр можно перетащить на нужное место в области графиков.
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragOnly)
+        self.setToolTip('Отметьте параметр или перетащите его на нужное место области графиков')
 
         self.parameter_checkboxes = {}      # parameter_name: QCheckBox
         self.parameter_color_buttons = {}   # parameter_name: QPushButton
@@ -68,6 +76,7 @@ class ParameterTreeWidget(QTreeWidget):
                 field_item.setText(0, field_name)
 
                 parameter_name = field_info['full_name']
+                field_item.setData(0, PARAM_ROLE, parameter_name)
                 default_color = default_colors[color_index % len(default_colors)]
                 self.parameter_colors[parameter_name] = default_color
                 color_index += 1
@@ -106,6 +115,20 @@ class ParameterTreeWidget(QTreeWidget):
 
                 self.parameter_checkboxes[parameter_name] = checkbox
                 self.parameter_color_buttons[parameter_name] = color_button
+
+    def mimeTypes(self):
+        return [PARAM_MIME]
+
+    def mimeData(self, items):
+        """Перетаскивается только поле (второй уровень дерева)."""
+        mime = QMimeData()
+        for item in items:
+            name = item.data(0, PARAM_ROLE)
+            if name:
+                mime.setData(PARAM_MIME, name.encode('utf-8'))
+                mime.setText(name)
+                break
+        return mime
 
     def _on_parameter_toggled(self, parameter_name, is_checked):
         """Сообщает MainWindow, что пользователь включил/выключил параметр."""
