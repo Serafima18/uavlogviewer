@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Собранный C++-парсер (собирается native/build.sh или native/build_windows.bat)
+native/*.so
+native/*.dylib
+native/*.dll
+native/build/
+
+# PyInstaller
+build/
+dist/
+
+# Логи и сохранённые конфигурации
+*.bin
+*.BIN
+
+# Локальные файлы Claude Code
+.claude/settings.local.json
+.claude/worktrees/
