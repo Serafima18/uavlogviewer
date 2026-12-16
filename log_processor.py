@@ -482,8 +482,33 @@ class LogProcessor:
             result.append('GPS')
         return result
 
+    TIME_FIELDS = ('TimeUS', 'TimeMS')
+
+    def _declared_formats(self):
+        """Типы сообщений и их поля, описанные в логе сообщениями FMT.
+
+        Прошивка описывает в начале лога все типы, которые умеет писать, даже если
+        записей этого типа в логе нет. По ним дерево показывает, каких параметров нет.
+        """
+        fmt = self.tables.get('FMT')
+        if fmt is None or 'Name' not in fmt.raw or 'Columns' not in fmt.raw:
+            return {}
+        declared = {}
+        for row in range(fmt.rows):
+            name = fmt.value('Name', row)
+            columns = fmt.value('Columns', row)
+            if not name or columns is None:
+                continue
+            declared[str(name)] = [c for c in str(columns).split(',') if c]
+        return declared
+
     def get_available_parameters(self):
-        """Дерево доступных параметров для ParameterTreeWidget (только числовые поля)."""
+        """Дерево параметров для ParameterTreeWidget.
+
+        has_data=True — параметр есть в логе (числовое поле хотя бы с одним значением);
+        has_data=False — тип/поле описаны в FMT, но записей или значений в логе нет.
+        Текстовые поля (имена, сообщения) в дерево не попадают: их нельзя построить.
+        """
         tree = {}
         for msg_type, table in self.tables.items():
             if not table.rows:
@@ -491,15 +516,50 @@ class LogProcessor:
             tree[msg_type] = {
                 'description': self.message_descriptions.get(msg_type, 'Описание недоступно'),
                 'available_timestamps': self._available_time_types(table),
+                'has_data': True,
+                'records': int(table.rows),
                 'fields': {},
             }
             for field_name in table.fields:
                 full_name = f'{msg_type}.{field_name}'
+                values = table.has_value(field_name)
+                if table.is_numeric(field_name):
+                    has_data = bool(values.any())
+                elif values.any():
+                    continue  # текстовое поле со значениями
+                else:
+                    has_data = False
                 tree[msg_type]['fields'][field_name] = {
                     'full_name': full_name,
-                    'has_data': bool(table.is_numeric(field_name) and table.has_value(field_name).any()),
+                    'has_data': has_data,
                     'description': self.message_descriptions.get(full_name, ''),
                 }
+
+        for msg_type, columns in self._declared_formats().items():
+            fields = [c for c in columns if c not in self.TIME_FIELDS]
+            if msg_type in tree:
+                # Поле описано в FMT, но столбца в данных нет совсем.
+                for field_name in fields:
+                    tree[msg_type]['fields'].setdefault(field_name, {
+                        'full_name': f'{msg_type}.{field_name}',
+                        'has_data': False,
+                        'description': self.message_descriptions.get(f'{msg_type}.{field_name}', ''),
+                    })
+                continue
+            tree[msg_type] = {
+                'description': self.message_descriptions.get(msg_type, 'Описание недоступно'),
+                'available_timestamps': [],
+                'has_data': False,
+                'records': 0,
+                'fields': {
+                    field_name: {
+                        'full_name': f'{msg_type}.{field_name}',
+                        'has_data': False,
+                        'description': self.message_descriptions.get(f'{msg_type}.{field_name}', ''),
+                    }
+                    for field_name in fields
+                },
+            }
         return tree
 
     def get_time_types_available(self):

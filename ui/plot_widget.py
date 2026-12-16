@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import pyqtgraph as pg
 import numpy as np
 from PyQt5.QtGui import QDrag, QColor
+from ui.flow_layout import FlowRow
 
 GRAPH_MIME = 'application/x-uav-graph'
 PARAM_MIME = 'application/x-uav-param'
@@ -486,8 +487,9 @@ class PlotWidget(QWidget):
         """Инициализация интерфейса графиков."""
         layout = QVBoxLayout(self)
 
-        # Верхняя панель управления.
-        control_layout = QHBoxLayout()
+        # Верхняя панель управления. Ряды кнопок переносятся на новую строку при узком
+        # окне, а не сжимаются (раньше от надписей оставалась только середина).
+        control_row = FlowRow()
 
         self.time_type_combo = QComboBox()
         self.time_type_combo.addItems(['TimeUS', 'GPS'])
@@ -515,24 +517,20 @@ class PlotWidget(QWidget):
         self.gps_date_label = QLabel('')
         self.gps_date_label.setStyleSheet('color: gray; font-size: 10px;')
 
-        control_layout.addWidget(QLabel('Ось времени:'))
-        control_layout.addWidget(self.time_type_combo)
-        control_layout.addWidget(QLabel('Активный график:'))
-        control_layout.addWidget(self.active_plot_combo)
-        control_layout.addWidget(QLabel('Отображение:'))
-        control_layout.addWidget(self.display_mode_combo)
+        control_row.add(QLabel('Ось времени:'), self.time_type_combo)
+        control_row.add(QLabel('Активный график:'), self.active_plot_combo)
+        control_row.add(QLabel('Отображение:'), self.display_mode_combo)
         self.group_btn = QPushButton('Объединить графики')
         self.group_btn.clicked.connect(self.merge_graphs_dialog)
-        control_layout.addWidget(self.group_btn)
+        control_row.add(self.group_btn)
         self.ungroup_btn = QPushButton('Разделить графики')
         self.ungroup_btn.clicked.connect(self.split_graphs_dialog)
-        control_layout.addWidget(self.ungroup_btn)
-        control_layout.addWidget(self.color_btn)
-        control_layout.addWidget(self.reset_all_btn)
-        control_layout.addWidget(self.reset_active_btn)
-        control_layout.addWidget(self.gps_date_label)
-        control_layout.addStretch()
-        layout.addLayout(control_layout)
+        control_row.add(self.ungroup_btn)
+        control_row.add(self.color_btn)
+        control_row.add(self.reset_all_btn)
+        control_row.add(self.reset_active_btn)
+        control_row.add(self.gps_date_label)
+        layout.addWidget(control_row)
 
         # Сетка ячеек графиков.
         self.grid_container = QWidget()
@@ -558,60 +556,46 @@ class PlotWidget(QWidget):
         layout.addWidget(self.dock_scroll, 1)
 
         # Панель масштабирования отображения.
-        scale_layout = QHBoxLayout()
-        scale_layout.addWidget(QLabel('Масштаб отображения:'))
-
         self.scale_axis_combo = QComboBox()
         self.scale_axis_combo.addItems(['Ось X', 'Ось Y'])
-        scale_layout.addWidget(self.scale_axis_combo)
-
         self.scale_target_combo = QComboBox()
         self.scale_target_combo.addItems(['Активный график', 'Все графики'])
-        scale_layout.addWidget(self.scale_target_combo)
-
         self.scale_factor_edit = QLineEdit('1.0')
         self.scale_factor_edit.setPlaceholderText('Коэффициент')
         self.scale_factor_edit.setMaximumWidth(80)
-        scale_layout.addWidget(self.scale_factor_edit)
-
         self.scale_apply_btn = QPushButton('Применить масштаб')
         self.scale_apply_btn.clicked.connect(self.apply_data_scaling)
-        scale_layout.addWidget(self.scale_apply_btn)
-
         self.scale_reset_btn = QPushButton('Сбросить масштаб')
         self.scale_reset_btn.clicked.connect(self.reset_data_scaling)
-        scale_layout.addWidget(self.scale_reset_btn)
 
-        scale_layout.addStretch()
-        layout.addLayout(scale_layout)
+        scale_row = FlowRow()
+        scale_row.add(QLabel('Масштаб отображения:'), self.scale_axis_combo)
+        scale_row.add(self.scale_target_combo)
+        scale_row.add(self.scale_factor_edit)
+        scale_row.add(self.scale_apply_btn)
+        scale_row.add(self.scale_reset_btn)
+        layout.addWidget(scale_row)
 
         # Панель сдвига отображения.
-        shift_layout = QHBoxLayout()
-        shift_layout.addWidget(QLabel('Сдвиг отображения:'))
-
         self.shift_axis_combo = QComboBox()
         self.shift_axis_combo.addItems(['Ось X', 'Ось Y'])
-        shift_layout.addWidget(self.shift_axis_combo)
-
         self.shift_target_combo = QComboBox()
         self.shift_target_combo.addItems(['Активный график', 'Все графики'])
-        shift_layout.addWidget(self.shift_target_combo)
-
         self.shift_value_edit = QLineEdit('0.0')
         self.shift_value_edit.setPlaceholderText('Смещение')
         self.shift_value_edit.setMaximumWidth(80)
-        shift_layout.addWidget(self.shift_value_edit)
-
         self.shift_apply_btn = QPushButton('Применить сдвиг')
         self.shift_apply_btn.clicked.connect(self.apply_data_shift)
-        shift_layout.addWidget(self.shift_apply_btn)
-
         self.shift_reset_btn = QPushButton('Сбросить сдвиг')
         self.shift_reset_btn.clicked.connect(self.reset_data_shift)
-        shift_layout.addWidget(self.shift_reset_btn)
 
-        shift_layout.addStretch()
-        layout.addLayout(shift_layout)
+        shift_row = FlowRow()
+        shift_row.add(QLabel('Сдвиг отображения:'), self.shift_axis_combo)
+        shift_row.add(self.shift_target_combo)
+        shift_row.add(self.shift_value_edit)
+        shift_row.add(self.shift_apply_btn)
+        shift_row.add(self.shift_reset_btn)
+        layout.addWidget(shift_row)
 
     # Сетка ячеек
 
@@ -922,6 +906,18 @@ class PlotWidget(QWidget):
         widget.showGrid(x=True, y=True, alpha=0.3)
         widget.setLabel('bottom', 'Время')
         main_vb.disableAutoRange()
+        # Новая панель сразу получает текущий диапазон X (он синхронизирован во всех
+        # ячейкам). Иначе у неё остаётся диапазон по умолчанию 0..1: если объединены
+        # все графики, она единственная видимая, становится «ведущей» при синхронизации,
+        # и графики уезжают из поля зрения.
+        reference = self.view_boxes.get(first)
+        if reference is not None:
+            x0, x1 = reference.viewRange()[0]
+            self._x_sync_guard = True
+            try:
+                main_vb.setXRange(x0, x1, padding=0)
+            finally:
+                self._x_sync_guard = False
         main_vb.sigXRangeChanged.connect(self._on_view_x_range_changed)
         main_vb.sigYRangeChanged.connect(lambda *_args, g=group: self._on_group_main_y_changed(g))
         legend = widget.addLegend()
@@ -933,7 +929,6 @@ class PlotWidget(QWidget):
             overlay = OverlayViewBox()
             overlay.setZValue(-10)      # под основным ViewBox: мышь обрабатывает основной
             widget.scene().addItem(overlay)
-            overlay.setXLink(main_vb)   # одна и та же область построения — связь по пикселям точна
             overlay.disableAutoRange()
             axis = ParameterAxis(name, self._get_y_affine, orientation='right',
                                  get_mode_labels=self._mode_labels_for)
@@ -944,11 +939,15 @@ class PlotWidget(QWidget):
             overlays[name] = overlay
             axes[name] = axis
 
+        # Ось X шкал копируется по значению: связь setXLink работает по пикселям, и
+        # из-за разницы в полпикселя между прямоугольниками графики слегка расходились.
         def update_overlays(*_args, vb=main_vb, items=overlays):
+            x0, x1 = vb.viewRange()[0]
             for overlay in items.values():
                 overlay.setGeometry(vb.sceneBoundingRect())
-                overlay.linkedViewChanged(vb, overlay.XAxis)
+                overlay.setXRange(x0, x1, padding=0)
         main_vb.sigResized.connect(update_overlays)
+        main_vb.sigXRangeChanged.connect(update_overlays)
         update_overlays()
 
         for name in members:
