@@ -3,7 +3,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                              QMainWindow, QDockWidget, QMenu, QAction, QInputDialog,
                              QSplitter, QFrame, QDialog, QApplication, QListWidget, QListWidgetItem, QDialogButtonBox, QAbstractItemView,
                              QScrollArea, QSizePolicy)
-from PyQt5.QtCore import QPointF, Qt, QTimer, pyqtSignal, QMimeData
+from PyQt5.QtCore import QPoint, QPointF, Qt, QTimer, pyqtSignal, QMimeData
 from datetime import datetime, timezone
 import pyqtgraph as pg
 import numpy as np
@@ -155,55 +155,124 @@ class ParameterAxis(AlignedWidthMixin, pg.AxisItem):
         return result
 
 
+def _stretch_view(view_box, ev, axis):
+    """Растягивает/сжимает ось при перетаскивании за шкалу (вправо/вверх — растянуть).
+
+    Центр растяжения — точка, где нажата кнопка, поэтому она остаётся на месте.
+    """
+    dif = ev.scenePos() - ev.lastScenePos()
+    center = view_box.mapSceneToView(ev.buttonDownScenePos())
+    if axis == 0:
+        view_box.scaleBy(x=1.01 ** (-dif.x()), center=center)
+    else:
+        view_box.scaleBy(y=1.01 ** dif.y(), center=center)
+
+
 class CellViewBox(pg.ViewBox):
     """
-    ViewBox одной ячейки:
-      - колесо мыши    -> зум по X
-      - Shift + колесо -> зум по Y
-      - drag           -> панорамирование по X
-      - Shift + drag   -> панорамирование по Y
+    ViewBox панели графиков:
+      - колесо мыши              -> зум по X
+      - Shift + колесо           -> зум по Y
+      - drag                     -> сдвиг по X, Shift + drag -> сдвиг по Y
+      - правая кнопка + drag     -> растянуть/сжать по X (с Shift — по Y)
+      - drag за шкалу времени    -> растянуть/сжать по X
+      - drag/колесо над шкалой Y -> растянуть/сдвинуть только эту шкалу
+
+    В объединённой панели операции по Y (Shift) относятся к активному графику
+    (y_delegate возвращает его ViewBox), а не ко всем графикам панели.
     """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.y_delegate = None     # callable() -> ViewBox для операций по Y или None
+        self.axis_event = False    # True, пока обрабатывается событие со шкалы Y
+
+    def _y_target(self):
+        target = self.y_delegate() if self.y_delegate is not None else None
+        return target if target is not None and target is not self else None
 
     def wheelEvent(self, ev, axis=None):
         """Разделяет масштабирование колесом мыши по X/Y."""
-        axis = 1 if ev.modifiers() & Qt.ShiftModifier else 0
-        super().wheelEvent(ev, axis=axis)
+        if axis is None:
+            axis = 1 if ev.modifiers() & Qt.ShiftModifier else 0
+            target = self._y_target() if axis == 1 else None
+            if target is not None:
+                target.delegated_wheel(ev)
+                return
+            super().wheelEvent(ev, axis=axis)
+            return
+        # Событие пришло со шкалы: масштабируется только её ось.
+        self.axis_event = axis == 1
+        try:
+            super().wheelEvent(ev, axis=axis)
+        finally:
+            self.axis_event = False
 
     def mouseDragEvent(self, ev, axis=None):
-        if ev.button() != Qt.LeftButton:
+        if ev.button() not in (Qt.LeftButton, Qt.RightButton):
             ev.ignore()
             return
         ev.accept()
-        
-        # Выбираем ось
-        if ev.modifiers() & Qt.ShiftModifier:
-            axis = 1
-        else:
-            axis = 0
-
-        # Родительский метод делает всю работу
+        if axis is not None:
+            # Перетаскивание за шкалу: левая кнопка растягивает, правая — как в pyqtgraph.
+            self.axis_event = axis == 1
+            try:
+                if ev.button() == Qt.LeftButton:
+                    _stretch_view(self, ev, axis)
+                else:
+                    super().mouseDragEvent(ev, axis=axis)
+            finally:
+                self.axis_event = False
+            return
+        axis = 1 if ev.modifiers() & Qt.ShiftModifier else 0
+        target = self._y_target() if axis == 1 else None
+        if target is not None:
+            target.delegated_drag(ev)
+            return
+        # Левая кнопка сдвигает, правая растягивает (родительский метод делает всю работу).
         super().mouseDragEvent(ev, axis=axis)
 
 
 class OverlayViewBox(pg.ViewBox):
     """Собственная шкала Y графика внутри объединённой панели.
 
-    Лежит под основным ViewBox панели и с ним совпадает по геометрии и оси X,
-    поэтому мышь (зум, сдвиг, клики) всегда обрабатывает основной ViewBox, а
-    изменения по Y переносятся сюда пропорционально (см. PlotWidget._on_group_main_y_changed).
+    Лежит под основным ViewBox панели и совпадает с ним по геометрии и оси X.
+    Мышь над областью графика обрабатывает основной ViewBox: этот события
+    перетаскивания и колеса не забирает (раньше pyqtgraph отдавал ему drag, и
+    сдвиг мышью в объединённой панели не работал). Свою ось Y он меняет, когда
+    крутят/тянут его шкалу справа или когда активный график панели — его график.
     """
 
     def __init__(self):
         super().__init__(enableMenu=False)
-        self.setMouseEnabled(x=False, y=False)
+        self.setMouseEnabled(x=False, y=True)
         self.setAcceptedMouseButtons(Qt.NoButton)
         self.setAcceptHoverEvents(False)
 
     def wheelEvent(self, ev, axis=None):
+        if axis != 1:
+            ev.ignore()
+            return
+        super().wheelEvent(ev, axis=1)
+
+    def mouseDragEvent(self, ev, axis=None):
+        if axis != 1 or ev.button() not in (Qt.LeftButton, Qt.RightButton):
+            ev.ignore()
+            return
+        ev.accept()
+        if ev.button() == Qt.LeftButton:
+            _stretch_view(self, ev, 1)
+        else:
+            super().mouseDragEvent(ev, axis=1)
+
+    def mouseClickEvent(self, ev):
         ev.ignore()
+
+    def delegated_wheel(self, ev):
+        super().wheelEvent(ev, axis=1)
+
+    def delegated_drag(self, ev):
+        super().mouseDragEvent(ev, axis=1)
 
 
 # Ширина правой шкалы Y одного графика объединённой панели (фиксированная, чтобы
@@ -250,8 +319,8 @@ class GraphPanel(QFrame):
     """
     ZONE_HINTS = {
         'center': 'В эту панель',
-        'left': 'Слева',
-        'right': 'Справа',
+        'left': 'В ряд\nслева',
+        'right': 'В ряд\nсправа',
         'top': 'Сверху',
         'bottom': 'Снизу',
     }
@@ -298,26 +367,32 @@ class GraphPanel(QFrame):
         return mime.hasFormat(GRAPH_MIME) or mime.hasFormat(PARAM_MIME)
 
     def zone_at(self, pos):
+        """Зона сброса: левая/правая четверть — поставить в ряд, верх/низ — в столбец.
+
+        Раньше зона выбиралась по ближайшему краю в долях размера: у широкой и
+        низкой панели почти всегда получалось «сверху/снизу» (особенно при сбросе
+        на заголовок), и график можно было только переставить, но не добавить в ряд.
+        """
         x_ratio = pos.x() / max(1, self.width())
         y_ratio = pos.y() / max(1, self.height())
-        if 0.3 <= x_ratio <= 0.7 and 0.3 <= y_ratio <= 0.7:
-            return 'center'
-        distances = {
-            'left': x_ratio,
-            'right': 1.0 - x_ratio,
-            'top': y_ratio,
-            'bottom': 1.0 - y_ratio,
-        }
-        return min(distances, key=distances.get)
+        if x_ratio < 0.25:
+            return 'left'
+        if x_ratio > 0.75:
+            return 'right'
+        if y_ratio < 0.3:
+            return 'top'
+        if y_ratio > 0.7:
+            return 'bottom'
+        return 'center'
 
     def _show_overlay(self, zone):
         w, h = self.width(), self.height()
         rects = {
             'center': (int(w * 0.1), int(h * 0.1), int(w * 0.8), int(h * 0.8)),
-            'left': (0, 0, w // 2, h),
-            'right': (w - w // 2, 0, w // 2, h),
-            'top': (0, 0, w, h // 2),
-            'bottom': (0, h - h // 2, w, h // 2),
+            'left': (0, 0, w // 4, h),
+            'right': (w - w // 4, 0, w // 4, h),
+            'top': (w // 4, 0, w - 2 * (w // 4), int(h * 0.3)),
+            'bottom': (w // 4, h - int(h * 0.3), w - 2 * (w // 4), int(h * 0.3)),
         }
         self._overlay.setGeometry(*rects[zone])
         self._overlay.setText(self.ZONE_HINTS[zone])
@@ -890,7 +965,7 @@ class PlotWidget(QWidget):
         first = members[0]
         left_axis = ParameterAxis(first, self._get_y_affine, orientation='left',
                                   get_mode_labels=self._mode_labels_for)
-        left_axis.width_peers = self._aligned_left_axes
+        left_axis.width_peers = lambda axis=left_axis: self._aligned_left_axes(axis)
         left_axis.setLabel(text=first)
         time_axis = TimeAxis(
             get_time_type=lambda: self.time_type_combo.currentText(),
@@ -920,6 +995,7 @@ class PlotWidget(QWidget):
                 self._x_sync_guard = False
         main_vb.sigXRangeChanged.connect(self._on_view_x_range_changed)
         main_vb.sigYRangeChanged.connect(lambda *_args, g=group: self._on_group_main_y_changed(g))
+        main_vb.y_delegate = lambda g=group: self._group_y_delegate(g)
         legend = widget.addLegend()
         widget.scene().sigMouseMoved.connect(self.on_mouse_moved)
         widget.scene().sigMouseClicked.connect(self.on_mouse_clicked)
@@ -930,6 +1006,7 @@ class PlotWidget(QWidget):
             overlay.setZValue(-10)      # под основным ViewBox: мышь обрабатывает основной
             widget.scene().addItem(overlay)
             overlay.disableAutoRange()
+            overlay.sigYRangeChanged.connect(lambda *_args, g=group: self._on_group_overlay_y_changed(g))
             axis = ParameterAxis(name, self._get_y_affine, orientation='right',
                                  get_mode_labels=self._mode_labels_for)
             axis.setLabel(text=name)
@@ -999,13 +1076,36 @@ class PlotWidget(QWidget):
             {name: tuple(vb.viewRange()[1]) for name, vb in self.group_overlays.get(group, {}).items()},
         )
 
+    def _group_y_delegate(self, group):
+        """ViewBox, к которому относятся операции по Y (Shift) в объединённой панели.
+
+        Если активный график — в этой панели, зум и сдвиг по Y меняют только его
+        шкалу: у каждого графика панели своя ось Y. Иначе (None) — все шкалы
+        панели пропорционально.
+        """
+        if self.active_plot in self._members(group):
+            return self._group_view_box(group, self.active_plot)
+        return None
+
+    def _on_group_overlay_y_changed(self, group):
+        if not self._group_y_guard:
+            self._remember_group_y(group)
+
     def _on_group_main_y_changed(self, group):
-        """Зум/сдвиг по Y основной шкалы панели применяется ко всем её шкалам пропорционально."""
+        """Зум/сдвиг по Y основной шкалы панели.
+
+        Меняет только первый график, если он активный или тянут его шкалу; иначе
+        переносится на все шкалы панели пропорционально.
+        """
         if self._group_y_guard:
             return
         base = self.group_y_base.get(group)
         widget = self.group_widgets.get(group)
         if base is None or widget is None:
+            return
+        members = self._members(group)
+        if widget.getViewBox().axis_event or (members and self.active_plot == members[0]):
+            self._remember_group_y(group)
             return
         (m0, m1), overlay_base = base
         span = m1 - m0
@@ -1021,6 +1121,7 @@ class PlotWidget(QWidget):
                     overlay.setYRange(o0 + f0 * (o1 - o0), o0 + f1 * (o1 - o0), padding=0)
         finally:
             self._group_y_guard = False
+        self._remember_group_y(group)
 
     def _sync_dock_panels(self):
         """Восстанавливает панели из сохранённого дерева горизонтальных/вертикальных splitters."""
@@ -1038,12 +1139,26 @@ class PlotWidget(QWidget):
             if len(self._members(group)) < 2:
                 self._destroy_group_widget(group)
 
-        self.splitter_layout = self._prune_layout_tree(self.splitter_layout, set(groups))
+        self.splitter_layout = self._flatten_layout(
+            self._prune_layout_tree(self.splitter_layout, set(groups)))
         existing_groups = set(self._layout_group_order(self.splitter_layout))
         for group in groups:
             if group not in existing_groups:
                 if self.splitter_layout is None:
                     self.splitter_layout = group
+                elif (isinstance(self.splitter_layout, dict)
+                      and self.splitter_layout.get('orientation') == 'vertical'):
+                    # Новый график — ещё одна строка общей стопки, размером со среднюю.
+                    sizes = list(self.splitter_layout.get('sizes', []))
+                    count = len(self.splitter_layout['children'])
+                    if len(sizes) != count:
+                        sizes = [1] * count
+                    sizes.append(max(1, int(round(sum(sizes) / count))))
+                    self.splitter_layout = {
+                        'orientation': 'vertical',
+                        'sizes': sizes,
+                        'children': list(self.splitter_layout['children']) + [group],
+                    }
                 else:
                     self.splitter_layout = {
                         'orientation': 'vertical',
@@ -1080,6 +1195,9 @@ class PlotWidget(QWidget):
                     lambda _position, _index, splitter=parent_splitter, layout_node=node:
                     layout_node.update({'sizes': splitter.sizes()})
                 )
+                # Края панелей сдвинулись: колонки для выравнивания шкал могли измениться.
+                parent_splitter.splitterMoved.connect(
+                    lambda *_args: QTimer.singleShot(0, self._realign_left_axes))
                 return
 
             group = node
@@ -1098,7 +1216,8 @@ class PlotWidget(QWidget):
         if isinstance(self.splitter_layout, str):
             self.dock_host.setSizes([1])
         elif self.splitter_layout.get('orientation') == 'vertical':
-            self.dock_host.setSizes(self.splitter_layout.get('sizes', [1] * self.dock_host.count()))
+            self.dock_host.setSizes([max(1, int(size)) for size in
+                                     self.splitter_layout.get('sizes', [1] * self.dock_host.count())])
         self._collect_panel_lines()
         self._sync_x_links()
         QTimer.singleShot(0, self._realign_left_axes)  # после того как панели станут видимыми
@@ -1254,7 +1373,48 @@ class PlotWidget(QWidget):
             'children': kept_children,
         }
 
+    def _flatten_layout(self, node):
+        """Убирает вложенные узлы той же ориентации: их панели становятся соседями.
+
+        Без этого ряд из трёх графиков хранился как «ряд из (ряда из двух) и
+        одного», и панели получали доли 1/4, 1/4, 1/2.
+        """
+        if node is None or isinstance(node, str):
+            return node
+        orientation = node.get('orientation', 'vertical')
+        children = node.get('children', [])
+        sizes = list(node.get('sizes', []))
+        if len(sizes) != len(children):
+            sizes = [1] * len(children)
+        flat_children, flat_sizes = [], []
+        for child, size in zip(children, sizes):
+            child = self._flatten_layout(child)
+            if isinstance(child, dict) and child.get('orientation', 'vertical') == orientation:
+                inner = child.get('sizes', [])
+                if len(inner) != len(child['children']):
+                    inner = [1] * len(child['children'])
+                total = float(sum(inner)) or 1.0
+                for grandchild, part in zip(child['children'], inner):
+                    flat_children.append(grandchild)
+                    flat_sizes.append(size * part / total)
+            else:
+                flat_children.append(child)
+                flat_sizes.append(size)
+        if len(flat_children) == 1:
+            return flat_children[0]
+        total = float(sum(flat_sizes)) or 1.0
+        flat_sizes = [max(1, int(round(size * 1000 / total))) for size in flat_sizes]
+        return {'orientation': orientation, 'sizes': flat_sizes, 'children': flat_children}
+
     def _insert_layout_group(self, node, target, source, orientation, before):
+        if isinstance(node, dict) and node.get('orientation', 'vertical') == orientation \
+                and target in node.get('children', []):
+            # Цель уже стоит в ряду/столбце нужной ориентации — добавляем в него же,
+            # все панели получают равные доли.
+            children = list(node['children'])
+            index = children.index(target)
+            children.insert(index if before else index + 1, source)
+            return {'orientation': orientation, 'sizes': [1] * len(children), 'children': children}, True
         if isinstance(node, str):
             if node != target:
                 return node, False
@@ -1303,6 +1463,7 @@ class PlotWidget(QWidget):
             )
             if not inserted:
                 return
+        self.splitter_layout = self._flatten_layout(self.splitter_layout)
 
         group_order = self._layout_group_order(self.splitter_layout)
         ordered_names = [
@@ -1447,9 +1608,10 @@ class PlotWidget(QWidget):
         dialog = QDialog(self)
         dialog.setWindowTitle('Объединить графики')
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel('Выберите 2 или больше параметров (Ctrl или Shift):'))
+        layout.addWidget(QLabel('Выберите 2 или больше параметров:\nCtrl + щелчок — добавить, Shift + щелчок — диапазон.'))
         listing = QListWidget(dialog)
-        listing.setSelectionMode(QAbstractItemView.MultiSelection)
+        # Обычный щелчок выбирает один пункт, Ctrl — добавляет/снимает, Shift — диапазон.
+        listing.setSelectionMode(QAbstractItemView.ExtendedSelection)
         for name in self.graph_order:
             if name in self.plot_data:
                 listing.addItem(name)
@@ -1476,17 +1638,23 @@ class PlotWidget(QWidget):
         groups = {}
         for name in self.plot_data:
             groups.setdefault(self._group_of(name), []).append(name)
-        choices = [name for names in groups.values() if len(names) > 1 for name in names]
+        choices = [name for name in self.graph_order
+                   if name in self.plot_data and len(groups.get(self._group_of(name), [])) > 1]
         if not choices:
             QMessageBox.information(self, 'Разделение', 'Нет объединённых графиков.')
             return
         dialog = QDialog(self)
         dialog.setWindowTitle('Разделить графики')
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel('Выберите параметры, которые нужно отделить:'))
+        layout.addWidget(QLabel('Выберите параметры, которые нужно отделить:\nCtrl + щелчок — добавить, Shift + щелчок — диапазон.'))
         listing = QListWidget(dialog)
-        listing.setSelectionMode(QAbstractItemView.MultiSelection)
-        listing.addItems(choices)
+        # Обычный щелчок выбирает один пункт, Ctrl — добавляет/снимает, Shift — диапазон.
+        listing.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        for name in choices:
+            members = self._members(self._group_of(name))
+            item = QListWidgetItem(f'{name}    (панель: {" + ".join(members)})')
+            item.setData(Qt.UserRole, name)
+            listing.addItem(item)
         layout.addWidget(listing)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -1494,7 +1662,7 @@ class PlotWidget(QWidget):
         layout.addWidget(buttons)
         if dialog.exec_() != QDialog.Accepted:
             return
-        selected = [item.text() for item in listing.selectedItems()]
+        selected = [item.data(Qt.UserRole) for item in listing.selectedItems()]
         if selected:
             self._split_selected(selected)
             self._refresh_group_layout()
@@ -1612,23 +1780,47 @@ class PlotWidget(QWidget):
         self._sync_x_links()
         self._update_axis_labels()
 
-    def _aligned_left_axes(self):
-        """Левые оси видимых панелей режима «по ячейкам»."""
+    def _panel_edges(self, widget):
+        """(левый, правый) край панели в координатах главного окна; None, если не видна."""
+        try:
+            if not widget.isVisible() or widget.window() is not self.window():
+                return None
+            left = widget.mapTo(self.window(), QPoint(0, 0)).x()
+        except RuntimeError:
+            return None
+        return left, left + widget.width()
+
+    @staticmethod
+    def _same_edge(a, b):
+        return abs(a - b) <= 2
+
+    def _same_column(self, a, b):
+        return self._same_edge(a[0], b[0]) and self._same_edge(a[1], b[1])
+
+    def _aligned_left_axes(self, axis=None):
+        """Левые оси видимых панелей той же колонки (те же левый и правый края), что и axis.
+
+        Раньше выравнивались все видимые панели: узкой панели, стоящей рядом с
+        широкой, навязывались чужие поля под шкалы, и её область построения сжималась.
+        """
         if not self._is_cell_mode():
             return []
-        axes = []
         widgets = [(self.plot_widgets[name], self.left_axes.get(name)) for name in self.plot_widgets]
         widgets += [(w, w.getPlotItem().getAxis('left')) for g, w in self.group_widgets.items()
                     if len(self._members(g)) > 1]
-        for widget, axis in widgets:
-            if axis is None or not isinstance(axis, AlignedWidthMixin):
+        entries = []
+        for widget, item in widgets:
+            if item is None or not isinstance(item, AlignedWidthMixin):
                 continue
-            try:
-                if widget.isVisible() and widget.window() is self.window():
-                    axes.append(axis)
-            except RuntimeError:
-                continue
-        return axes
+            edges = self._panel_edges(widget)
+            if edges is not None:
+                entries.append((item, edges))
+        if axis is None:
+            return [item for item, _ in entries]
+        own = next((edges for item, edges in entries if item is axis), None)
+        if own is None:
+            return []
+        return [item for item, edges in entries if self._same_column(edges, own)]
 
     def _realign_left_axes(self):
         axes = self._aligned_left_axes()
@@ -1657,15 +1849,14 @@ class PlotWidget(QWidget):
                 entries.append((widget, extra))
         visible = []
         for widget, extra in entries:
-            try:
-                if widget.isVisible() and widget.window() is self.window():
-                    visible.append((widget, extra))
-            except RuntimeError:
-                continue
+            edges = self._panel_edges(widget)
+            if edges is not None:
+                visible.append((widget, extra, edges))
         if not visible:
             return
-        most = max(len(extra) for _, extra in visible)
-        for widget, extra in visible:
+        # Запас добавляется только относительно панелей той же колонки (те же края).
+        for widget, extra, own in visible:
+            most = max(len(other) for _, other, edges in visible if self._same_column(edges, own))
             reserve = (most - len(extra)) * GROUP_AXIS_WIDTH
             plot_item = widget.getPlotItem()
             if extra:
@@ -1744,7 +1935,7 @@ class PlotWidget(QWidget):
         """Создаёт отдельную ячейку для параметра."""
         left_axis = ParameterAxis(parameter_name, self._get_y_affine, orientation='left',
                                   get_mode_labels=self._mode_labels_for)
-        left_axis.width_peers = self._aligned_left_axes
+        left_axis.width_peers = lambda axis=left_axis: self._aligned_left_axes(axis)
         left_axis.setLabel(text=parameter_name)
         left_axis.setPen(pg.mkPen(color, width=1))
         left_axis.setTextPen(pg.mkPen(color, width=1))
@@ -2081,12 +2272,11 @@ class PlotWidget(QWidget):
             ):
                 return '__common__'
             if self.display_mode == 'dock':
-                for group, panel in self.dock_panels.items():
-                    if (
-                        len(self._members(group)) > 1
-                        and group in self.group_widgets
-                        and source_scene is self.group_widgets[group].scene()
-                    ):
+                # Все объединённые панели — и в главном окне, и вынесенные в отдельное
+                # окно (раньше проверялись только панели главного окна, и над вынесенной
+                # группой линии курсора пропадали во всех панелях).
+                for group, widget in self.group_widgets.items():
+                    if len(self._members(group)) > 1 and source_scene is widget.scene():
                         return group
             for name, widget in self.plot_widgets.items():
                 if widget.isVisible() and source_scene is widget.scene():
@@ -2123,7 +2313,12 @@ class PlotWidget(QWidget):
         if reference_name is None:
             return None
 
-        plot_item = self.common_plot_item if source_name == '__common__' else self.plot_items[reference_name]
+        if source_name == '__common__':
+            plot_item = self.common_plot_item
+        elif source_name in self.group_widgets and len(self._members(source_name)) > 1:
+            plot_item = self.group_widgets[source_name].getPlotItem()
+        else:
+            plot_item = self.plot_items[reference_name]
         mouse_point = plot_item.vb.mapSceneToView(scene_pos)
         x_display_cursor = float(mouse_point.x())
 
@@ -2518,14 +2713,22 @@ class PlotWidget(QWidget):
 
         if source_name == '__common__':
             source_plot_item = self.common_plot_item
-        elif (
-            source_name in self.group_widgets
-            and self.group_widgets[source_name].isVisible()
-            and self.group_widgets[source_name].getPlotItem().vb.sceneBoundingRect().contains(pos)
-        ):
+        elif source_name in self.group_widgets and len(self._members(source_name)) > 1:
+            # Имя группы совпадает с именем её параметра: ячейку этого параметра
+            # (она скрыта) брать нельзя, иначе время считается по чужой геометрии.
             source_plot_item = self.group_widgets[source_name].getPlotItem()
         else:
             source_plot_item = self.plot_items[source_name]
+        if not source_plot_item.vb.sceneBoundingRect().contains(pos):
+            # Курсор над шкалами или заголовком, а не над графиком: время под ним не
+            # определено. Раньше линия в других панелях «убегала» за край и
+            # возвращалась с другой стороны.
+            self._set_line_group_visible(self.cursor_lines, False)
+            if self._is_export_click_mode_active():
+                self._set_line_group_visible(self.export_preview_lines, False)
+            for point in self._all_cursor_points():
+                point.setVisible(False)
+            return
         mouse_point = source_plot_item.vb.mapSceneToView(pos)
         x_display_cursor = float(mouse_point.x())
 
